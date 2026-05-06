@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 120" role="img" aria-labelledby="title">
+  <title id="title">New Urban Communities Authority</title>
+  <rect width="420" height="120" rx="16" fill="#ffffff"/>
+  <g transform="translate(300 14)">
+    <path d="M46 0 92 84H0L46 0Z" fill="#d7a63a"/>
+    <path d="M46 13 80 76H12L46 13Z" fill="#f6d06a"/>
+    <circle cx="46" cy="56" r="24" fill="#ffffff"/>
+    <path d="M46 33c10 11 10 26 0 43-10-17-10-32 0-43Z" fill="#177646"/>
+    <path d="M28 57c13-5 24-2 33 9-14 4-25 1-33-9Z" fill="#4f9a45"/>
+    <path d="M64 57c-13-5-24-2-33 9 14 4 25 1 33-9Z" fill="#4f9a45"/>
+    <path d="M23 91c12 8 34 8 46 0" fill="none" stroke="#777" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  <g font-family="Arial, Tahoma, sans-serif" text-anchor="end">
+    <text x="284" y="47" font-size="25" font-weight="700" fill="#2b2f33">هيئة المجتمعات العمرانية الجديدة</text>
+    <text x="284" y="78" font-size="20" font-weight="700" fill="#5a7f38">New Urban Communities Authority</text>
+  </g>
+</svg>

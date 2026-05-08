@@ -1,10 +1,10 @@
 import L from "leaflet";
-import type { Feature } from "geojson";
+import type { Feature, Geometry } from "geojson";
 
 /** Recursively extracts all coordinate pairs from any GeoJSON geometry. */
 export function coordsToLatLngs(coords: unknown, output: L.LatLngExpression[] = []) {
   if (!Array.isArray(coords)) return output;
-  if (typeof coords[0] === "number" && typeof coords[1] === "number") {
+  if (isCoordinateValue(coords[0]) && isCoordinateValue(coords[1])) {
     const lng = Number(coords[0]);
     const lat = Number(coords[1]);
     if (Number.isFinite(lat) && Number.isFinite(lng)) output.push([lat, lng]);
@@ -14,19 +14,36 @@ export function coordsToLatLngs(coords: unknown, output: L.LatLngExpression[] = 
   return output;
 }
 
+function isCoordinateValue(value: unknown) {
+  return (typeof value === "number" || typeof value === "string") && value !== "";
+}
+
+function geometryCoordinates(geometry: Geometry | null | undefined, output: L.LatLngExpression[] = []) {
+  if (!geometry) return output;
+  if (geometry.type === "GeometryCollection") {
+    geometry.geometries.forEach((item) => geometryCoordinates(item, output));
+    return output;
+  }
+  return coordsToLatLngs((geometry as any).coordinates, output);
+}
+
 /** Calculates an approximate center for point, line, or polygon features. */
 export function featureCenter(feature: Feature) {
-  const points = coordsToLatLngs((feature.geometry as any)?.coordinates);
+  const points = geometryCoordinates(feature.geometry);
   if (!points.length) return null;
   const bounds = L.latLngBounds(points);
   return bounds.isValid() ? bounds.getCenter() : null;
+}
+
+export function featureHasValidCoordinates(feature: Feature) {
+  return geometryCoordinates(feature.geometry).length > 0;
 }
 
 /** Builds a Leaflet bounds object for the visible feature set. */
 export function featureBounds(features: Feature[]) {
   const bounds = L.latLngBounds([] as L.LatLngExpression[]);
   let added = 0;
-  features.slice(0, 8000).forEach((feature) => coordsToLatLngs((feature.geometry as any)?.coordinates).forEach((point) => { bounds.extend(point); added += 1; }));
+  features.slice(0, 8000).forEach((feature) => geometryCoordinates(feature.geometry).forEach((point) => { bounds.extend(point); added += 1; }));
   return added && bounds.isValid() ? bounds : null;
 }
 

@@ -6,14 +6,13 @@ import { MapContainer, TileLayer, useMap } from "react-leaflet";
 import { MapPinned, Maximize2 } from "lucide-react";
 import type { BaseMapId, Filters, LayerWithNetwork, Lang } from "../../types/dashboard";
 import { brighten, featureMatches, getFeatureColor, getFeatureProps, getFeatureSymbologyValue, geometryKindFromFeature } from "../../lib/featureUtils";
-import { featureCenter, featureIdentity } from "../../lib/geoUtils";
+import { featureBounds, featureCenter, featureHasValidCoordinates, featureIdentity } from "../../lib/geoUtils";
 import { formatNumber } from "../../lib/format";
 import { localize, t } from "../../config/i18n";
 import { buildPopupHtml } from "./popupHtml";
 import { MapLegend } from "./MapLegend";
 import { usePreparedFeatures } from "../../hooks/usePreparedFeatures";
 
-const canvasRenderer = L.canvas({ padding: 0.7 });
 const popupOptions: L.PopupOptions = {
   maxWidth: 280,
   autoPan: true,
@@ -22,6 +21,8 @@ const popupOptions: L.PopupOptions = {
   autoPanPaddingBottomRight: [18, 26],
   className: "dashboard-leaflet-popup"
 };
+const projectMapBounds: L.LatLngBoundsExpression = [[30.22, 31.45], [30.31, 31.62]];
+const minProjectZoom = 12;
 const basemaps: Record<BaseMapId, { label: string; short: string; url: string; attribution: string }> = {
   dark: { label: "Dark", short: "داكن", url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", attribution: "&copy; OpenStreetMap &copy; CARTO" },
   light: { label: "Light", short: "فاتح", url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", attribution: "&copy; OpenStreetMap &copy; CARTO" },
@@ -51,8 +52,8 @@ export const UtilityMap = memo(function UtilityMap({ name, layers, collections, 
           <Maximize2 size={14} />
         </div>
       </div>
-      <MapContainer center={[30.265, 31.535]} zoom={14} maxZoom={22} scrollWheelZoom className="leaflet-map" zoomControl={false}>
-        <TileLayer key={baseMap} attribution={basemaps[baseMap].attribution} url={basemaps[baseMap].url} maxZoom={22} maxNativeZoom={baseMap === "satellite" ? 19 : baseMap === "topo" ? 17 : 20} />
+      <MapContainer center={[30.265, 31.535]} zoom={14} minZoom={minProjectZoom} maxZoom={22} maxBounds={projectMapBounds} maxBoundsViscosity={0.75} scrollWheelZoom className="leaflet-map" zoomControl={false}>
+        <TileLayer key={baseMap} attribution={basemaps[baseMap].attribution} url={basemaps[baseMap].url} maxZoom={22} minZoom={minProjectZoom} maxNativeZoom={baseMap === "satellite" ? 19 : baseMap === "topo" ? 17 : 20} noWrap />
         <MapSizeSync />
         <FastGeoJsonLayers layers={layers} collections={collections} filters={filters} selectedKey={selectedKey} layerIndex={layerIndex} lang={lang} onFeatureSelect={onFeatureSelect} />
         <InitialFeaturesFocus features={visibleFeatures} />
@@ -84,10 +85,34 @@ function MapSizeSync() {
   return null;
 }
 
+function runWhenMapIsSized(map: L.Map, action: () => void) {
+  let cancelled = false;
+  let timer = 0;
+  let attempts = 0;
+
+  const tick = () => {
+    if (cancelled) return;
+    map.invalidateSize({ animate: false });
+    const size = map.getSize();
+    if (size.x >= 120 && size.y >= 120) {
+      action();
+      return;
+    }
+    if (attempts++ < 30) timer = window.setTimeout(tick, 80);
+  };
+
+  tick();
+  return () => {
+    cancelled = true;
+    window.clearTimeout(timer);
+  };
+}
+
 function FastGeoJsonLayers({ layers, collections, filters, selectedKey, layerIndex, lang, onFeatureSelect }: { layers: LayerWithNetwork[]; collections: Record<string, FeatureCollection>; filters: Filters; selectedKey: string; layerIndex: Record<string, number>; lang: Lang; onFeatureSelect?: (props: Record<string, unknown>) => void }) {
   const map = useMap();
   const groupsRef = useRef<L.GeoJSON[]>([]);
   const layerKey = layers.map((layer) => layer.id).join("|");
+  const canvasRenderer = useMemo(() => L.canvas({ padding: 0.7 }), [map]);
 
   useEffect(() => {
     groupsRef.current.forEach((group) => group.removeFrom(map));
@@ -98,7 +123,7 @@ function FastGeoJsonLayers({ layers, collections, filters, selectedKey, layerInd
       if (!collection) return;
       const layerOrder = layerIndex[layer.id] || 0;
       const group = L.geoJSON(collection as any, {
-        filter: (feature) => featureMatches(feature as Feature, filters),
+        filter: (feature) => featureMatches(feature as Feature, filters) && featureHasValidCoordinates(feature as Feature),
         style: (feature) => {
           const target = feature as Feature;
           const props = getFeatureProps(target);
@@ -171,11 +196,13 @@ function InitialFeaturesFocus({ features }: { features: Feature[] }) {
 
   useEffect(() => {
     if (didFit.current || !features.length) return;
-    const group = L.geoJSON({ type: "FeatureCollection", features } as any);
-    const bounds = group.getBounds();
-    if (!bounds.isValid()) return;
-    didFit.current = true;
-    map.fitBounds(bounds.pad(0.14), { maxZoom: features.length < 50 ? 16 : 15, animate: false });
+    return runWhenMapIsSized(map, () => {
+      if (didFit.current) return;
+      const bounds = featureBounds(features);
+      if (!bounds) return;
+      didFit.current = true;
+      map.fitBounds(bounds.pad(0.14), { maxZoom: features.length < 50 ? 16 : 15, animate: false });
+    });
   }, [map, features]);
 
   return null;
@@ -190,16 +217,17 @@ function FilteredFeaturesFocus({ features, filters }: { features: Feature[]; fil
     const hasSpatialFilter = filters.networkId !== "all" || filters.layerId !== "all" || filters.featureCode !== "all" || filters.sector !== "all" || filters.typeValue !== "all" || filters.implementer !== "all" || filters.geometry !== "all" || filters.query.trim();
     if (!hasSpatialFilter || !features.length) return;
 
-    if (features.length === 1) {
-      const center = featureCenter(features[0]);
-      if (center) map.flyTo(center, 21, { duration: 0.45 });
-      return;
-    }
+    return runWhenMapIsSized(map, () => {
+      if (features.length === 1) {
+        const center = featureCenter(features[0]);
+        if (center) map.flyTo(center, 21, { duration: 0.45 });
+        return;
+      }
 
-    const group = L.geoJSON({ type: "FeatureCollection", features } as any);
-    const bounds = group.getBounds();
-    if (!bounds.isValid()) return;
-    map.flyToBounds(bounds.pad(0.16), { duration: 0.45, maxZoom: features.length < 30 ? 17 : features.length < 220 ? 16 : 15 });
+      const bounds = featureBounds(features);
+      if (!bounds) return;
+      map.flyToBounds(bounds.pad(0.16), { duration: 0.45, maxZoom: features.length < 30 ? 17 : features.length < 220 ? 16 : 15 });
+    });
   }, [map, filterKey, features]);
 
   return null;
@@ -221,9 +249,10 @@ function SelectedFeatureFocus({ layers, collections, filters, selectedFeature, l
       if (!feature) continue;
       const center = featureCenter(feature);
       if (!center) return;
-      map.flyTo(center, Math.max(map.getZoom(), geometryKindFromFeature(feature) === "point" ? 17 : 16), { duration: 0.35 });
-      L.popup({ ...popupOptions, closeButton: true }).setLatLng(center).setContent(buildPopupHtml(feature, layer, lang)).openOn(map);
-      return;
+      return runWhenMapIsSized(map, () => {
+        map.flyTo(center, Math.max(map.getZoom(), geometryKindFromFeature(feature) === "point" ? 17 : 16), { duration: 0.35 });
+        L.popup({ ...popupOptions, closeButton: true }).setLatLng(center).setContent(buildPopupHtml(feature, layer, lang)).openOn(map);
+      });
     }
   }, [map, selectedKey, layerKey, collections, filters, lang]);
 
